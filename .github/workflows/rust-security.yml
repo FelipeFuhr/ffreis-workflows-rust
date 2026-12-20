@@ -50,7 +50,16 @@ jobs:
         shell: bash
         working-directory: ${{ inputs.working-directory }}
 
-    env:
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 0
+
       # Keep rustup's home OFF the image's overlay lower layer.
       #
       # The runner image bakes a toolchain at /usr/local/rustup. When CI asks
@@ -87,17 +96,18 @@ jobs:
       # It also means CI no longer depends on the image's baked toolchain at
       # all, which is the answer to "should the image bake one?": it should
       # not, and this is what makes removing it safe.
-      RUSTUP_HOME: /home/runner/_work/_temp/rustup-ci
-
-    steps:
-      - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@a5ad31d6a139d249332a2605b85202e8c0b78450 # v2.19.1
-        with:
-          egress-policy: audit
-
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-        with:
-          fetch-depth: 0
+      #
+      # GATED to self-hosted only: a GitHub-hosted runner (ubuntu-latest,
+      # macos-latest, windows-latest) has its own real $HOME and no baked
+      # toolchain to collide with, so forcing this self-hosted-pod-specific
+      # path onto one is actively wrong, not just a no-op. On macos-latest
+      # specifically, $HOME is /Users/runner and the hardcoded path does not
+      # exist, so rustup fails immediately:
+      #   error: could not create home directory:
+      #   '/home/runner/_work/_temp/rustup-ci': Operation not supported (os error 45)
+      - name: Redirect rustup's home off the self-hosted pod's overlay lower layer
+        if: runner.environment == 'self-hosted'
+        run: echo "RUSTUP_HOME=/home/runner/_work/_temp/rustup-ci" >> "$GITHUB_ENV"
 
       - name: Configure git for private cargo dependencies
         env:

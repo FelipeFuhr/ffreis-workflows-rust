@@ -46,15 +46,25 @@ jobs:
         shell: bash
         working-directory: ${{ inputs.working-directory }}
 
-    env:
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
       # See rust-deny.yml for the full explanation: rustup replacing a baked
       # toolchain component hits overlayfs EXDEV on a fresh pod. Point
       # RUSTUP_HOME off the image's lower layer so install is fresh, not a
       # replace.
-      RUSTUP_HOME: /home/runner/_work/_temp/rustup-ci
-
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      #
+      # GATED to self-hosted only: a GitHub-hosted runner (ubuntu-latest,
+      # macos-latest, windows-latest) has its own real $HOME and no baked
+      # toolchain to collide with, so forcing this self-hosted-pod-specific
+      # path onto one is actively wrong, not just a no-op. On macos-latest
+      # specifically, $HOME is /Users/runner and the hardcoded path does not
+      # exist, so rustup fails immediately:
+      #   error: could not create home directory:
+      #   '/home/runner/_work/_temp/rustup-ci': Operation not supported (os error 45)
+      - name: Redirect rustup's home off the self-hosted pod's overlay lower layer
+        if: runner.environment == 'self-hosted'
+        run: echo "RUSTUP_HOME=/home/runner/_work/_temp/rustup-ci" >> "$GITHUB_ENV"
 
       - name: Configure git for private cargo dependencies
         env:
