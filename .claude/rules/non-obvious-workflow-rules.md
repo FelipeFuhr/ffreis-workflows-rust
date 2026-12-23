@@ -90,6 +90,65 @@ paths:
    cargo-mutants also rejects a diff that does not match the working tree, hence
    the three-dot `base...HEAD` diff computed on the PR head.
 
+4d. **A mutation threshold must match the SCOPE of what was measured, and
+   `rust-mutation.yml` therefore carries two: `threshold` (whole-repo) and
+   `in-diff-threshold` (changed lines only).** Reusing the whole-repo floor on
+   an `--in-diff` run is wrong *by construction*, not mistuned: it is a floor
+   under an average, so it asserts the changed slice is at or above the
+   repo-wide floor. Measured on `ffreis-job-arbiter` PR #123 (run
+   51174226554): `Caught: 3  Missed: 7  Unviable: 2` — **ten viable mutants**,
+   30% against `threshold: 70`, with `Run mutation testing` SUCCEEDED and the
+   failure at `Compute score and enforce threshold`. The measurement was fine;
+   the comparison was wrong. At n=10 one mutant is ten percentage points, so
+   every threshold from 61 to 70 is the same gate.
+
+   **Unlike `ffreis-workflows-python`'s `in-diff`, this one really is
+   line-level** — do not copy that family's "it says lines but does files"
+   correction over here. `cargo mutants -D/--in-diff` filters the mutant set
+   itself ("Include only mutants in code touched by this diff", 27.1.0
+   `--help`); verified on a three-function single file whose diff touched one
+   function's body: `--list` = 17 mutants, `--list --in-diff` = the 7 on the
+   changed line, excluding all 10 in the two untouched functions in the SAME
+   file. Being honestly line-scoped makes the sample *smaller*, so the
+   threshold mismatch bites harder here, not less.
+
+   **`in-diff-threshold` defaults to the sentinel `-1` (unset → fall back to
+   `threshold` with a loud `::warning`), never to a number.** 17 caller jobs
+   across the fleet pass `in-diff: true` and every one of them passes
+   `threshold: 70`; any numeric default would change their verdict on the next
+   Renovate pin bump with no caller edit — item 14's "silently weaken a gate"
+   trap. Pick a value from the arithmetic the scorer now prints (viable-mutant
+   count n and the per-mutant granularity), not from a round number.
+
+   **The whole-repo direction is the dangerous one to break.** `in-diff` is
+   ignored on non-`pull_request` events, so keying the threshold off
+   `inputs.in-diff` alone would apply the PR-sized floor to the scheduled
+   sweep of the 3 repos that run both. `shard-plan` publishes
+   `in-diff-active` as the ONE authority and `mutation-aggregate` reads it
+   rather than re-deriving it, so the job that sizes the matrix and the job
+   that picks the floor cannot drift. An absent signal selects the STRICT
+   floor (fail closed). `ci.yml` and `self-test.yml` each pin this live by
+   passing an unsatisfiable `in-diff-threshold: 101` to a whole-repo job —
+   do not "tidy" those away.
+
+   **The failure message is scope-aware on purpose.** "Add tests that exercise
+   more code paths" is right for a whole-repo run and misdirecting on a scoped
+   one, where the real facts are the sample size and (often) the wrong floor;
+   the scoped branch says so and disclaims that the figure is evidence of a
+   regression. `tests/mutation_threshold_scope.bats` pins all of the above,
+   including that `in-diff-threshold: 0` is a real floor while only `-1` means
+   unset.
+
+   **The perverse incentive is inherent to any absolute floor here** and is
+   documented in the input, not hidden: touching a weak file *in order to
+   improve it* pulls its lines into scope and is penalised for the weakness it
+   is there to fix. Only a no-regression gate (compare the same code against
+   the base commit) removes it. cargo-mutants has the raw material —
+   per-mutant `outcomes.json`, and `--iterate` already carries
+   `previously_caught.txt` between runs — but no built-in base comparison, and
+   a PR's genuinely new lines have no base counterpart, so it needs a durable
+   per-file baseline from the scheduled sweep rather than a flag.
+
 5. **Coverage threshold** (`coverage-threshold`, default 80) is per-workflow input.
    Callers override per their own standard.
 

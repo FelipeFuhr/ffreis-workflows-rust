@@ -7,8 +7,18 @@ name: Rust Mutation Testing
 # Do NOT run on every PR — mutation testing is slow (15–90 min per repo).
 #
 # Exit behaviour:
-#   - exit 0  → mutation score ≥ threshold   (pass)
-#   - exit 1  → mutation score  < threshold  (fail CI)
+#   - exit 0  → mutation score ≥ the threshold matching this run's SCOPE (pass)
+#   - exit 1  → mutation score  < that threshold                        (fail CI)
+#
+# TWO SCOPES, TWO THRESHOLDS. A whole-repo sweep is gated by `threshold`; a
+# `pull_request` run with `in-diff: true` is gated by `in-diff-threshold`.
+# cargo-mutants' `--in-diff` is genuinely LINE-level (verified against the
+# 27.1.0 binary — see that input), so a scoped run's sample is a handful of
+# mutants, and comparing it to a whole-repo floor asserts "the changed slice is
+# at or above the repo-wide floor" — false by construction for any
+# below-average slice. Measured on ffreis-job-arbiter PR #123: 10 viable
+# mutants, score 30%, `threshold: 70`. The measurement was fine; the comparison
+# was wrong. See `in-diff-threshold` for the full derivation.
 #
 # Job topology (sharding, added 2026-08-23; `mutation-warm` added later — see
 # that job's own comment below): `mutation` is a matrix over `shard-count`
@@ -76,10 +86,85 @@ on:
         type: string
         default: '.'
       threshold:
-        description: 'Minimum mutation score (0–100). CI fails if caught% is below this.'
+        description: >-
+          Minimum mutation score (0–100) for a WHOLE-REPO run. CI fails if
+          caught% is below it.
+
+          This is a floor under an average taken across everything
+          `mutants-args` leaves in scope. It is the right gate for the full
+          `schedule:`/dispatch sweep and the WRONG gate for an `in-diff` run —
+          see `in-diff-threshold`, which exists because reusing this number
+          there is incorrect by construction, not merely badly tuned.
         required: false
         type: number
         default: 60
+      in-diff-threshold:
+        description: >-
+          Minimum mutation score (0–100) for an `in-diff` run specifically.
+          Default -1 means "unset", which falls back to `threshold` and emits a
+          loud warning, because that fallback is INCORRECT BY CONSTRUCTION.
+
+          Why it cannot just reuse `threshold`: `threshold` is a floor under a
+          whole-repo AVERAGE, while an in-diff run measures only the mutants
+          that live on the LINES this PR changed. Gating that handful on the
+          repo-wide floor asserts "the changed slice is at or above the
+          repo-wide floor" — false by definition for any below-average slice,
+          and it fails on a SLICE rather than on whether the CHANGE is tested.
+
+          MEASURED, ffreis-job-arbiter PR #123 (run 51174226554, job
+          158112000943): `Caught: 3  Missed: 7  Timeout: 0  Unviable: 2` —
+          TEN viable mutants, scored 30% against `threshold: 70`. That job's
+          own steps show `Run mutation testing` SUCCEEDED and it failed at
+          `Compute score and enforce threshold`, so the measurement was fine
+          and only the comparison was wrong.
+
+          WHY NO NUMBER IS THE DEFAULT, and how to pick yours. On a ten-mutant
+          sample ONE mutant is worth TEN percentage points, so the only
+          reachable scores are 0, 10, 20 … 100: every threshold from 61 to 70
+          is literally the same gate, and a single untested
+          `replace <fn> -> T with Default::default()` flips the verdict. A
+          round number chosen for a whole crate therefore carries no meaning at
+          this sample size, which is why this input ships WITHOUT one rather
+          than with a tidier-looking 30 or 40. Derive yours instead: decide how
+          many surviving mutants on changed lines you are willing to merge (k),
+          take the viable-mutant count your PRs typically produce (n — this
+          workflow now prints both n and the per-mutant granularity on every
+          run, scoped or not), and set this to floor(100 * (n - k) / n). With
+          job-arbiter's n=10 and k=2 that is 80; with k=4, 60. Picking from the
+          arithmetic is the point; picking a round number is the bug.
+
+          A FIXED DEFAULT WOULD ALSO BE A SILENT BLAST RADIUS. 17 caller jobs
+          across the fleet pass `in-diff: true` today and every one of them
+          passes `threshold: 70` (census taken on each repo's default branch,
+          2026-12-22). Any numeric default here would change their verdict the
+          moment Renovate bumps their SHA pin, with no caller edit and no
+          review — the "silently weaken a gate" failure this repo's own rules
+          forbid. The sentinel plus a warning changes nothing until a caller
+          opts in deliberately.
+
+          PERVERSE INCENTIVE, inherent to any absolute floor here: opening a PR
+          that touches a weak file IN ORDER TO IMPROVE IT pulls its lines into
+          scope and is penalised for the weakness it is there to fix, while a
+          PR touching only well-tested lines sails through. A lower number
+          blunts this; it does not remove it. The only shape that removes it is
+          a NO-REGRESSION gate — compare the same code against the base commit
+          instead of against an absolute floor. cargo-mutants has the raw
+          material (per-mutant `mutants.out/outcomes.json`, and an `--iterate`
+          mode that already carries `previously_caught.txt` between runs) but
+          no built-in base comparison, and a PR's genuinely NEW lines have no
+          base counterpart to regress against — so it needs a durable per-file
+          baseline published by the scheduled sweep, not a flag. Until that
+          exists this input is the honest interim: a SEPARATE, documented number
+          whose scope is stated, not a whole-repo floor quietly reused.
+
+          Ignored on a whole-repo run — `in-diff` off, or any non-pull_request
+          event, where `--in-diff` is not passed at all — so setting it can
+          never loosen the scheduled sweep. That is asserted by
+          `tests/mutation_threshold_scope.bats` and by `self-test.yml`'s own
+          `mutation` job, which passes a deliberately unsatisfiable 101.
+        required: false
+        type: number
+        default: -1
       jobs:
         description: 'Parallel mutant workers (each worker builds + tests one mutant)'
         required: false
@@ -246,6 +331,34 @@ on:
           default timeout — so its gate never once completed. Scoped to a PR's
           own diff the same repo finished in 109s. Also the better signal: it
           asks "are these new lines tested", not "is the whole crate perfect".
+
+          GENUINELY LINE-LEVEL — stated because the sibling
+          ffreis-workflows-python family's `in-diff` is NOT, and the two must
+          not be described in the same words. There, `in-diff` only
+          approximates scoping by rewriting `--paths-to-mutate` to the changed
+          FILES, each then mutated in full; part of that repo's own
+          corresponding fix (its PR #124) was that its log line said "lines"
+          while it did files. cargo-mutants filters the MUTANT SET itself:
+          `-D, --in-diff <IN_DIFF>  Include only mutants in code touched by
+          this diff` (cargo-mutants 27.1.0 `--help`). Verified empirically
+          against that same binary on a three-function single file whose diff
+          touched only the third function's body — `cargo mutants --list`
+          reported 17 mutants; `cargo mutants --list --in-diff pr.diff`
+          reported the 7 on the changed line and excluded all 10 belonging to
+          the two untouched functions in the SAME file. So nothing about the
+          SCOPE here needs correcting; only the threshold compared against it
+          did.
+
+          Gate this run with `in-diff-threshold`, NOT with `threshold` — that
+          one is a floor under a whole-repo average and is wrong here by
+          construction, not merely mistuned. Being honestly line-scoped makes
+          the sample SMALLER than the Python family's file-scoped
+          approximation, so the mismatch bites harder, not less:
+          ffreis-job-arbiter PR #123 measured ten viable mutants, where one
+          mutant is worth ten percentage points. `in-diff-threshold`'s
+          description carries that evidence, how to derive a number from it,
+          and the perverse incentive an absolute floor creates here.
+
           Ignored on non-pull_request events, which have no base to diff.
         required: false
         type: boolean
@@ -561,6 +674,16 @@ jobs:
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
       total: ${{ steps.plan.outputs.total }}
+      # THE ONE AUTHORITY on "was this run actually --in-diff scoped".
+      # `mutation-aggregate` reads this rather than re-deriving
+      # `inputs.in-diff && github.event_name == 'pull_request'` for itself, so
+      # the job that COLLAPSES the matrix to one shard and the job that PICKS
+      # the threshold can never disagree. If they drifted you would get a
+      # 1-shard diff-scoped run graded against the whole-repo floor (today's
+      # bug), or a 4-shard whole-repo sweep graded against the incremental
+      # floor (a silently loosened gate) — and neither would be visible
+      # anywhere in the log.
+      in-diff-active: ${{ steps.plan.outputs.in-diff-active }}
     steps:
       - name: Compute effective shard count and matrix
         id: plan
@@ -591,9 +714,26 @@ jobs:
           fi
 
           shards=$(seq 0 $((total - 1)) | jq -R 'tonumber' | jq -cs .)
-          echo "shards=${shards}" >> "$GITHUB_OUTPUT"
-          echo "total=${total}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${IN_DIFF_ACTIVE}" == "true" ]]; then
+            scope="changed lines only (--in-diff)"
+          else
+            scope="whole-repo"
+          fi
+
+          # `in-diff-active` is republished verbatim so mutation-aggregate
+          # picks its threshold from the SAME decision that sized this
+          # matrix — see this job's `outputs:` block for why that must not be
+          # re-derived there. Grouped redirect rather than three separate ones
+          # (shellcheck SC2129).
+          {
+            echo "shards=${shards}"
+            echo "total=${total}"
+            echo "in-diff-active=${IN_DIFF_ACTIVE}"
+          } >> "$GITHUB_OUTPUT"
+
           echo "Mutation shards: ${total} (${why})"
+          echo "Scope: ${scope}"
 
   # mutation-warm: builds ONE shared target/ before any shard starts, so no
   # shard's cargo-mutants scratch tree can ever be built from a cold start.
@@ -1767,6 +1907,15 @@ jobs:
         if: ${{ needs.mutation.result == 'success' }}
         env:
           THRESHOLD: ${{ inputs.threshold }}
+          IN_DIFF_THRESHOLD: ${{ inputs.in-diff-threshold }}
+          # Sourced from shard-plan's own output, NOT re-derived here — see
+          # that job's `outputs:` block. It is also not the same thing as
+          # `inputs.in-diff`: --in-diff is ignored on non-pull_request events
+          # (no base to diff), so keying the threshold off the input alone
+          # would apply the incremental floor to the scheduled whole-repo sweep
+          # of any caller that sets `in-diff: true` — silently loosening the
+          # gate that is supposed to be the strict one.
+          IN_DIFF_ACTIVE: ${{ needs.shard-plan.outputs.in-diff-active }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -1775,6 +1924,37 @@ jobs:
           if [[ -z "$threshold" ]]; then
             echo "::error::threshold input is required"
             exit 1
+          fi
+
+          # PICK THE THRESHOLD WHOSE SCOPE MATCHES WHAT WAS ACTUALLY MEASURED.
+          #
+          # This is the defect this block exists to fix. A whole-repo floor
+          # applied to a --in-diff sample asserts "the changed slice is at or
+          # above the repo-wide floor", which is false by construction for any
+          # below-average slice and statistically meaningless on a handful of
+          # mutants. Measured on ffreis-job-arbiter PR #123: 10 viable mutants,
+          # 30%, `threshold: 70` — `Run mutation testing` succeeded and the run
+          # died here. See the `in-diff-threshold` input for the full
+          # derivation and for why it ships with a sentinel rather than a
+          # number.
+          in_diff_threshold="${IN_DIFF_THRESHOLD:--1}"
+          if ! [[ "$in_diff_threshold" =~ ^-?[0-9]+$ ]]; then
+            echo "::error title=Invalid in-diff-threshold::in-diff-threshold must be an integer (-1 = unset, or 0-100), got '${in_diff_threshold}'. Refusing to guess which floor to enforce."
+            exit 1
+          fi
+
+          scope="whole-repo"
+          if [[ "${IN_DIFF_ACTIVE:-}" == "true" ]]; then
+            scope="changed lines only"
+            if [[ "$in_diff_threshold" -ge 0 ]]; then
+              threshold="$in_diff_threshold"
+              echo "::notice title=Mutation threshold::Using in-diff-threshold ${threshold}% for this changed-lines-only run (whole-repo threshold ${THRESHOLD}% does not apply)."
+            else
+              # A WARNING, not a failure: 17 caller jobs pass `in-diff: true`
+              # with only `threshold` set today, and failing them on a pin bump
+              # would break working gates to fix a mistuned one.
+              echo "::warning title=Mutation threshold scope mismatch::This is an --in-diff run (changed lines only) but \`in-diff-threshold\` is unset, so it falls back to the WHOLE-REPO \`threshold\` of ${threshold}%. That floor is incorrect by construction here: it is an average across everything in scope, so it asserts the changed slice is at or above the repo-wide floor, and it penalises a PR that touches a weak file in order to improve it. Set \`in-diff-threshold\` explicitly."
+            fi
           fi
 
           # Every shard already passed its own "Guard against a silent
@@ -1801,23 +1981,55 @@ jobs:
           # Unviable mutants (the mutation does not compile) are excluded
           # from the score deliberately: no test could ever have caught them.
           total=$(( caught + missed ))
-          echo "Caught: ${caught}  Missed: ${missed}  Timeout: ${timed_out}  Unviable: ${unviable} (summed across all shards)"
+          echo "Caught: ${caught}  Missed: ${missed}  Timeout: ${timed_out}  Unviable: ${unviable} (summed across all shards, scope: ${scope})"
 
           if [[ "$total" -eq 0 ]]; then
-            echo "::notice title=Mutation Score::no shard reported any caught/missed mutants — either every shard found nothing to mutate (e.g. an --in-diff run touching no mutable code) or unviable-only. Nothing to score; marking as passed."
+            echo "::notice title=Mutation Score::no shard reported any caught/missed mutants (scope: ${scope}) — either every shard found nothing to mutate (e.g. an --in-diff run touching no mutable code) or unviable-only. Nothing to score; marking as passed."
             echo "score=100" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           score=$(( caught * 100 / total ))
           echo "score=${score}" >> "$GITHUB_OUTPUT"
-          echo "Score: ${score}%  Threshold: ${threshold}%"
+
+          # SAMPLE SIZE IS PART OF THE RESULT, so print it with the result
+          # rather than leaving the reader to divide. On job-arbiter PR #123's
+          # ten viable mutants one mutant moved the score ten points, which is
+          # the actual reason a 70% floor was a coin flip there — and nothing
+          # in the old output said so. `in-diff-threshold`'s description tells
+          # callers to derive their number from exactly these two figures.
+          per_mutant=$(( 100 / total ))
+          if [[ "$per_mutant" -lt 1 ]]; then
+            per_mutant_note="<1 percentage point"
+          else
+            per_mutant_note="~${per_mutant} percentage points"
+          fi
+          echo "Score: ${score}%  Threshold: ${threshold}%  Scope: ${scope}"
+          echo "Sample: ${total} viable mutant(s) — one mutant is worth ${per_mutant_note}."
 
           if [[ "$score" -lt "$threshold" ]]; then
-            echo "::error title=Mutation Score Too Low::Score ${score}% is below threshold ${threshold}%. Caught ${caught}/${total} mutants across all shards. Add tests that exercise more code paths."
+            # Ceiling division: how many of the surviving mutants must become
+            # caught to clear the floor. `total` does not change when a missed
+            # mutant becomes a caught one, so this is exact, not an estimate.
+            need_caught=$(( (threshold * total + 99) / 100 ))
+            still_needed=$(( need_caught - caught ))
+            [[ "$still_needed" -lt 1 ]] && still_needed=1
+
+            if [[ "$scope" == "changed lines only" ]]; then
+              # DO NOT say "add tests that exercise more code paths" here. On a
+              # diff-scoped run the reader's first question is whether
+              # something regressed, and the honest answer is that this figure
+              # cannot tell them: it is a percentage over a handful of mutants
+              # on the lines they touched. Pointing at "more code paths" sent
+              # readers hunting for repo-wide coverage debt when the real facts
+              # were the sample size and the wrong floor.
+              echo "::error title=Mutation Score Too Low::Score ${score}% is below threshold ${threshold}% (scope: changed lines only). Caught ${caught}/${total} mutants across all shards. This run mutated ONLY the lines this PR changed, so ${total} is a SMALL SAMPLE: one mutant is worth ${per_mutant_note} here, and ${still_needed} more caught mutant(s) would clear the floor. A figure this coarse is not by itself evidence of a regression — compare the same lines against the base commit before concluding one. If ${threshold}% came from \`threshold\` (the whole-repo floor) rather than from \`in-diff-threshold\`, the floor itself is wrong here, not the code: see the \`in-diff-threshold\` input."
+            else
+              echo "::error title=Mutation Score Too Low::Score ${score}% is below threshold ${threshold}% (scope: whole-repo). Caught ${caught}/${total} mutants across all shards; ${still_needed} more caught mutant(s) would clear the floor. Add tests that exercise more code paths."
+            fi
             echo "Surviving mutants (first 20, across all shards):"
             cat downloaded/mutants-report-shard-*/missed.txt 2>/dev/null | head -20 || true
             exit 1
           fi
 
-          echo "::notice title=Mutation Score OK::Score ${score}% ≥ threshold ${threshold}% (${caught}/${total} mutants caught across all shards)."
+          echo "::notice title=Mutation Score OK::Score ${score}% ≥ threshold ${threshold}% (${caught}/${total} mutants caught across all shards, scope: ${scope})."

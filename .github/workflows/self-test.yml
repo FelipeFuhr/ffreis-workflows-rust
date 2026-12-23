@@ -264,6 +264,25 @@ jobs:
       # matrix + mutation-aggregate summing path against a fixture with a
       # KNOWN non-100 expected score.
       shard-count: 1
+      # REGRESSION GUARD: a whole-repo run must IGNORE `in-diff-threshold`.
+      #
+      # 101 is deliberately unsatisfiable — no score can reach it. This job
+      # runs on `push`/`workflow_dispatch` with `in-diff` off, so
+      # `shard-plan`'s `in-diff-active` output is `false` and the scorer must
+      # enforce `threshold: 80` and never look at this number. If anyone makes
+      # the scorer apply the incremental floor unconditionally (or re-derives
+      # the scope from `inputs.in-diff` alone, or lets the two jobs' notions of
+      # "scoped" drift apart), this job turns RED instead of silently
+      # loosening — the mirror image of the real risk, which is a scheduled
+      # whole-repo sweep quietly graded against a PR-sized floor.
+      #
+      # The failing side of the scoped path cannot be proven here: GitHub
+      # forbids `continue-on-error` on a job that calls a reusable workflow
+      # (actionlint rejects it), and `in-diff: true` on this job would be
+      # vacuous whenever the PR does not touch examples/hello — the same
+      # constraint already recorded for `assert-clock-lint-can-fail`.
+      # `tests/mutation_threshold_scope.bats` is the proof for that half.
+      in-diff-threshold: 101
       # Public repo: self-hosted structurally unavailable — pin explicitly.
       runner: '["ubuntu-latest"]'
 

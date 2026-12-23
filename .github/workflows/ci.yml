@@ -246,6 +246,15 @@ jobs:
     with:
       working-directory: examples/hello
       threshold: 50
+      # REGRESSION GUARD: a whole-repo run must IGNORE `in-diff-threshold`.
+      # 101 is unsatisfiable by any score, and this job never sets
+      # `in-diff: true`, so the scorer must enforce `threshold: 50` and never
+      # look at this number. Duplicated here as well as in `self-test.yml`
+      # deliberately: self-test only runs on push to main, so this is the copy
+      # that fires on every PR. See self-test.yml's `mutation` job for the full
+      # reasoning and for why the FAILING side lives in
+      # `tests/mutation_threshold_scope.bats` instead.
+      in-diff-threshold: 101
       # Public repo: self-hosted structurally unavailable — pin explicitly.
       runner: '["ubuntu-latest"]'
 
