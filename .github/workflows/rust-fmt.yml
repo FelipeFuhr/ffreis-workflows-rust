@@ -47,7 +47,9 @@ jobs:
         shell: bash
         working-directory: ${{ inputs.working-directory }}
 
-    env:
+    steps:
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v4
+
       # Keep rustup's home OFF the image's overlay lower layer.
       #
       # The runner image bakes a toolchain at /usr/local/rustup. When CI asks
@@ -84,10 +86,18 @@ jobs:
       # It also means CI no longer depends on the image's baked toolchain at
       # all, which is the answer to "should the image bake one?": it should
       # not, and this is what makes removing it safe.
-      RUSTUP_HOME: /home/runner/_work/_temp/rustup-ci
-
-    steps:
-      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v4
+      #
+      # GATED to self-hosted only: a GitHub-hosted runner (ubuntu-latest,
+      # macos-latest, windows-latest) has its own real $HOME and no baked
+      # toolchain to collide with, so forcing this self-hosted-pod-specific
+      # path onto one is actively wrong, not just a no-op. On macos-latest
+      # specifically, $HOME is /Users/runner and the hardcoded path does not
+      # exist, so rustup fails immediately:
+      #   error: could not create home directory:
+      #   '/home/runner/_work/_temp/rustup-ci': Operation not supported (os error 45)
+      - name: Redirect rustup's home off the self-hosted pod's overlay lower layer
+        if: runner.environment == 'self-hosted'
+        run: echo "RUSTUP_HOME=/home/runner/_work/_temp/rustup-ci" >> "$GITHUB_ENV"
 
       - name: Configure git for private cargo dependencies
         env:

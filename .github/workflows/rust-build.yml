@@ -209,43 +209,6 @@ jobs:
         shell: bash
         working-directory: ${{ inputs.working-directory }}
     env:
-      # Keep rustup's home OFF the image's overlay lower layer.
-      #
-      # The runner image bakes a toolchain at /usr/local/rustup. When CI asks
-      # for `stable` and upstream has moved, rustup tries to REPLACE the baked
-      # components, which means renaming a directory that lives in a lower
-      # overlayfs layer — and overlayfs answers EXDEV ("Invalid cross-device
-      # link") for exactly that. rustup then rolls back and exits 1:
-      #
-      #   error: could not rename 'component' file from
-      #   '/usr/local/rustup/toolchains/stable-.../share/doc/clippy'
-      #   to '/usr/local/rustup/tmp/...': Invalid cross-device link (os error 18)
-      #
-      # It looks intermittent because a pod that survives one successful
-      # update has copied-up and never fails again — only FRESH pods break. So
-      # it surfaces after any Deployment roll, and `toolchain: 1.88.0` (the
-      # MSRV, which matches what is baked) keeps passing while `stable` fails.
-      #
-      # Pointing RUSTUP_HOME at a writable path makes the install FRESH rather
-      # than a replace, so no lower-layer rename happens. Cost: a minimal
-      # toolchain download per pod (the action already passes
-      # `--profile minimal`). That is the deliberate trade — a predictable
-      # ~30-60s against a failure that is invisible until it isn't.
-      #
-      # The PATH MATTERS, and /tmp is the wrong one. In this fleet's runner
-      # pods /tmp is an emptyDir with `sizeLimit: 2Gi`, and a toolchain is
-      # ~2Gi — so a first attempt at this evicted the pod outright:
-      #   Evicted: Usage of EmptyDir volume "tmp" exceeds the limit "2Gi"
-      # which surfaces, again, as "the self-hosted runner lost communication".
-      # /home/runner/_work is the `work` emptyDir at 8Gi, the only mount with
-      # room. It is shared with the build's target/ dir, so a repo whose
-      # target/ approaches 6Gi will need that limit raised rather than this
-      # path changed.
-      #
-      # It also means CI no longer depends on the image's baked toolchain at
-      # all, which is the answer to "should the image bake one?": it should
-      # not, and this is what makes removing it safe.
-      RUSTUP_HOME: /home/runner/_work/_temp/rustup-ci
       CARGO_PROFILE_DEV_DEBUG: ${{ inputs.cargo-profile-debug }}
 
     steps:
@@ -317,6 +280,55 @@ jobs:
           echo "build parallelism: ${jobs} (${why})"
 
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      # Keep rustup's home OFF the image's overlay lower layer.
+      #
+      # The runner image bakes a toolchain at /usr/local/rustup. When CI asks
+      # for `stable` and upstream has moved, rustup tries to REPLACE the baked
+      # components, which means renaming a directory that lives in a lower
+      # overlayfs layer — and overlayfs answers EXDEV ("Invalid cross-device
+      # link") for exactly that. rustup then rolls back and exits 1:
+      #
+      #   error: could not rename 'component' file from
+      #   '/usr/local/rustup/toolchains/stable-.../share/doc/clippy'
+      #   to '/usr/local/rustup/tmp/...': Invalid cross-device link (os error 18)
+      #
+      # It looks intermittent because a pod that survives one successful
+      # update has copied-up and never fails again — only FRESH pods break. So
+      # it surfaces after any Deployment roll, and `toolchain: 1.88.0` (the
+      # MSRV, which matches what is baked) keeps passing while `stable` fails.
+      #
+      # Pointing RUSTUP_HOME at a writable path makes the install FRESH rather
+      # than a replace, so no lower-layer rename happens. Cost: a minimal
+      # toolchain download per pod (the action already passes
+      # `--profile minimal`). That is the deliberate trade — a predictable
+      # ~30-60s against a failure that is invisible until it isn't.
+      #
+      # The PATH MATTERS, and /tmp is the wrong one. In this fleet's runner
+      # pods /tmp is an emptyDir with `sizeLimit: 2Gi`, and a toolchain is
+      # ~2Gi — so a first attempt at this evicted the pod outright:
+      #   Evicted: Usage of EmptyDir volume "tmp" exceeds the limit "2Gi"
+      # which surfaces, again, as "the self-hosted runner lost communication".
+      # /home/runner/_work is the `work` emptyDir at 8Gi, the only mount with
+      # room. It is shared with the build's target/ dir, so a repo whose
+      # target/ approaches 6Gi will need that limit raised rather than this
+      # path changed.
+      #
+      # It also means CI no longer depends on the image's baked toolchain at
+      # all, which is the answer to "should the image bake one?": it should
+      # not, and this is what makes removing it safe.
+      #
+      # GATED to self-hosted only: a GitHub-hosted runner (ubuntu-latest,
+      # macos-latest, windows-latest) has its own real $HOME and no baked
+      # toolchain to collide with, so forcing this self-hosted-pod-specific
+      # path onto one is actively wrong, not just a no-op. On macos-latest
+      # specifically, $HOME is /Users/runner and the hardcoded path does not
+      # exist, so rustup fails immediately:
+      #   error: could not create home directory:
+      #   '/home/runner/_work/_temp/rustup-ci': Operation not supported (os error 45)
+      - name: Redirect rustup's home off the self-hosted pod's overlay lower layer
+        if: runner.environment == 'self-hosted'
+        run: echo "RUSTUP_HOME=/home/runner/_work/_temp/rustup-ci" >> "$GITHUB_ENV"
 
       - name: Configure git for private cargo dependencies
         env:
