@@ -307,6 +307,60 @@ Outputs `violations` and `files-checked`; assert on `files-checked` if you want
 to prove a run was not vacuous. A scan that matches **no** `.rs` file is a hard
 failure, not a pass.
 
+### Mutation testing: pick the threshold that matches the scope
+
+`rust-mutation.yml` has two thresholds, because it has two scopes.
+
+| Input | Scope | Use for |
+|---|---|---|
+| `threshold` | whole repo (whatever `mutants-args` leaves in scope) | the `schedule:`/dispatch full sweep |
+| `in-diff-threshold` | only the `.rs` **lines** a PR changed | the `in-diff: true` PR job |
+
+cargo-mutants' `--in-diff` is genuinely **line**-level, not file-level: it
+filters the mutant set itself ("Include only mutants in code touched by this
+diff"). Verified on a three-function single file whose diff touched one
+function's body — `cargo mutants --list` reported 17 mutants, `--list
+--in-diff` reported the **7** on the changed line and excluded all 10 in the
+two untouched functions in the same file.
+
+Reusing `threshold` for such a run is **wrong by construction**, not merely
+mistuned: it is a floor under a whole-repo *average*, so applying it to a
+handful of mutants asserts *"the changed slice is at or above the repo-wide
+floor"* — false by definition for any below-average slice, and it fails on a
+*slice* rather than on whether the *change* is tested. Measured on
+`ffreis-job-arbiter` PR #123: `Caught: 3  Missed: 7  Unviable: 2` — **ten**
+viable mutants, 30% against `threshold: 70`, with the mutation run itself
+succeeding and only the comparison failing.
+
+**There is no default number, deliberately.** At n=10 one mutant is worth ten
+percentage points, so every threshold from 61 to 70 is the same gate and a
+round number carries no meaning. `in-diff-threshold` defaults to `-1`
+("unset"), which falls back to `threshold` and emits a loud warning rather than
+failing, so existing callers keep working unchanged. Derive your own value: for
+`k` surviving mutants you are willing to merge out of a typical `n`, set
+`floor(100 * (n - k) / n)`. The job now prints both `n` and the per-mutant
+granularity on every run.
+
+It also creates a **perverse incentive**: touching a weak file *in order to
+improve it* pulls its lines into scope and is penalised for the weakness it is
+there to fix. A lower number blunts this; only a no-regression gate (compare
+the same code against the base commit) removes it, and cargo-mutants has no
+built-in base comparison today.
+
+`in-diff-threshold` is **ignored** on a whole-repo run — `in-diff` off, or any
+non-`pull_request` event — so setting it can never loosen the scheduled sweep.
+
+```yaml
+  mutation:                 # full sweep
+    if: github.event_name != 'pull_request'
+    uses: ...@<sha>
+    with: { working-directory: app, threshold: 70 }
+  mutation-incremental:     # PR gate
+    if: github.event_name == 'pull_request'
+    uses: ...@<sha>
+    with: { working-directory: app, in-diff: true, threshold: 70, in-diff-threshold: 40 }
+```
+
 ## Action version pins
 
 | Action | Pinned SHA |
