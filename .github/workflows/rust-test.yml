@@ -102,7 +102,7 @@ on:
           platform/ffreis-home-infra's ansible role
           `roles/gha_runner/defaults/main.yml`, key `gha_runner_deployments`:
 
-            heavy  ["self-hosted","local","heavy"]  1750m cpu / 3Gi memory
+            heavy  ["self-hosted","heavy"]  1750m cpu / 3Gi memory
             light  ["self-hosted","local"]          1000m cpu / 1.5Gi memory
 
           requests == limits on both, i.e. Guaranteed QoS and a HARD cap —
