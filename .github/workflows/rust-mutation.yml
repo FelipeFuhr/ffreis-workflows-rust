@@ -207,7 +207,7 @@ on:
       runner:
         description: |
           JSON-encoded runner label(s). Default: self-hosted heavy tier
-          [self-hosted, local, heavy]. Pass '["ubuntu-latest"]' for
+          [self-hosted, heavy]. Pass '["ubuntu-latest"]' for
           GitHub-hosted.
 
           scan-fix(ci:oom): was [self-hosted, local] (the light tier, a 2Gi
@@ -240,7 +240,7 @@ on:
           unaffected by this default change.
         required: false
         type: string
-        default: '["self-hosted","local","heavy"]'
+        default: '["self-hosted","heavy"]'
       cargo-profile-debug:
         description: >-
           Sets CARGO_PROFILE_DEV_DEBUG — the dev profile's `debug` level, which
@@ -281,7 +281,7 @@ on:
           platform/ffreis-home-infra's ansible role
           `roles/gha_runner/defaults/main.yml`, key `gha_runner_deployments`:
 
-            heavy  ["self-hosted","local","heavy"]  1750m cpu / 3Gi memory
+            heavy  ["self-hosted","heavy"]  1750m cpu / 3Gi memory
             light  ["self-hosted","local"]          1000m cpu / 1.5Gi memory
 
           requests == limits on both, i.e. Guaranteed QoS and a HARD cap —
