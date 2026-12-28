@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.4.0](https://github.com/FelipeFuhr/ffreis-workflows-rust/compare/v3.3.3...v3.4.0) (2026-12-28)
+
+
+### Features
+
+* **coverage:** expose timeout-minutes input ([#139](https://github.com/FelipeFuhr/ffreis-workflows-rust/issues/139)) ([0663a0f](https://github.com/FelipeFuhr/ffreis-workflows-rust/commit/0663a0f08d54267d0d8d395afe898bec6dc36bce))
+* **mutation:** gate an in-diff run with its own scoped threshold ([#137](https://github.com/FelipeFuhr/ffreis-workflows-rust/issues/137)) ([df0fc89](https://github.com/FelipeFuhr/ffreis-workflows-rust/commit/df0fc894b4c94f24a9e5e2205b699bffff8a743f))
+* **sonar:** expose timeout-minutes input ([#140](https://github.com/FelipeFuhr/ffreis-workflows-rust/issues/140)) ([53b217c](https://github.com/FelipeFuhr/ffreis-workflows-rust/commit/53b217c70f814bb4358c143a833ff8ef081773c1))
+
+
+### Bug Fixes
+
+* **ci:** gate the self-hosted RUSTUP_HOME redirect on runner.environment ([#135](https://github.com/FelipeFuhr/ffreis-workflows-rust/issues/135)) ([645cd3e](https://github.com/FelipeFuhr/ffreis-workflows-rust/commit/645cd3e4bf27e898a6568fc6a4a6f4dc27773a55))
+
 ## [3.3.3](https://github.com/FelipeFuhr/ffreis-workflows-rust/compare/v3.3.2...v3.3.3) (2026-11-05)
 
 
