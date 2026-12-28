@@ -27,6 +27,10 @@ on:
         description: "Name of a coverage artifact uploaded by rust-coverage.yml (skips regeneration)"
         type: string
         default: ""
+      timeout-minutes:
+        description: "Job timeout in minutes"
+        type: number
+        default: 30
       run_on_draft:
         description: "Run even on draft PRs (default: skip on draft to save CI minutes)"
         required: false
@@ -141,7 +145,7 @@ on:
 
 jobs:
   sonar:
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     name: SonarCloud
     permissions:
       contents: read
