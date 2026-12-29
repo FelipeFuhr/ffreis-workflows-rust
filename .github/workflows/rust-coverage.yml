@@ -23,6 +23,41 @@ on:
         description: "Flags passed to the Codecov upload"
         type: string
         default: "unit"
+      coverage-artifact-name:
+        description: >-
+          Publish lcov.info as an artifact under this name. Empty (the default)
+          publishes nothing, so existing callers are unaffected.
+
+          This exists to feed rust-sonar.yml's `coverage-artifact-name` input,
+          whose "Download coverage artifact" step had NO PRODUCER anywhere in
+          this library: this workflow generated lcov.info, used it for the
+          threshold check and the Codecov upload, and then let it die with the
+          runner. So every caller that wired up both jobs had its Sonar job
+          fall into the `== ''` branch and rebuild the whole coverage run that
+          its own sibling `coverage` job had finished minutes earlier.
+
+          Measured on ffreis-watermarker-maker before this input existed: a
+          34m45s standalone `coverage` job, then a SonarCloud job that redid
+          the same work and ran 70m36s on one attempt and 21m29s on the one
+          that passed — the scan itself being a short tail on a long rebuild.
+          Two further jobs were lost to `Usage of EmptyDir volume "work"
+          exceeds the limit "8Gi"`, which the duplicate target/ tree is the
+          bulk of. rust-sonar.yml's own `timeout-minutes` default of 30 is
+          BELOW that rebuild, so callers hit the ceiling before reaching the
+          scan and had to pass `timeout-minutes: 90` to get one green run.
+
+          Wire both halves to the same string and Sonar consumes instead of
+          rebuilds:
+            coverage:
+              uses: ...  /rust-coverage.yml@<sha>
+              with: { coverage-artifact-name: rust-lcov }
+            sonar:
+              needs: [coverage]
+              uses: ...  /rust-sonar.yml@<sha>
+              with: { coverage-artifact-name: rust-lcov }
+        required: false
+        type: string
+        default: ""
       timeout-minutes:
         description: "Job timeout in minutes"
         type: number
@@ -348,6 +383,27 @@ jobs:
           set -euo pipefail
           read -r -a coverage_args_arr <<< "${COVERAGE_ARGS:-}"
           cargo llvm-cov "${coverage_args_arr[@]}"
+
+      - name: Publish coverage artifact
+        if: inputs.coverage-artifact-name != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.coverage-artifact-name }}
+          # `defaults.run.working-directory` does NOT apply to action steps —
+          # only to `run` steps — so this path is relative to the repo root and
+          # has to re-apply the input by hand. With a single file argument the
+          # artifact's root IS that file, so rust-sonar.yml downloading it into
+          # `path: <working-directory>` lands it back at
+          # <working-directory>/lcov.info, exactly where its scanner and this
+          # workflow's own threshold step both expect it.
+          #
+          # `lcov.info` is hardcoded rather than parsed out of `coverage-args`
+          # because the threshold check below and the Codecov upload already
+          # hardcode it; a caller who repoints `--output-path` has always
+          # broken those two steps too. Keep the three in lockstep.
+          path: ${{ inputs.working-directory }}/lcov.info
+          if-no-files-found: error
+          retention-days: 1
 
       - name: sccache stats
         if: ${{ inputs.sccache }}
