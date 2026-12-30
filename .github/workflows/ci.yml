@@ -196,6 +196,15 @@ jobs:
       working-directory: examples/hello
       # Public repo: self-hosted structurally unavailable — pin explicitly.
       runner: '["ubuntu-latest"]'
+      # Exercises the producer half of the coverage-artifact handoff. This is
+      # the ONLY thing standing between `coverage-artifact-name` and the fate
+      # of its consumer-side twin, which sat in rust-sonar.yml across several
+      # majors with no producer and therefore no test — an input nothing
+      # published, so nothing noticed. `if-no-files-found: error` on the
+      # upload means a wrong path expression fails THIS job rather than
+      # silently publishing an empty artifact, which is what makes running it
+      # here worth anything.
+      coverage-artifact-name: self-test-lcov
 
   integration-coverage:
     if: ${{ !github.event.pull_request.draft }}
@@ -271,11 +280,19 @@ jobs:
     if: vars.SONAR_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false)
     permissions:
       contents: read
+    # Consumes the artifact rather than rebuilding coverage inside the scan.
+    # NOTE: `SONAR_ENABLED` is unset on THIS repo, so this job is skipped here
+    # and the round trip below is NOT proven by this repo's own CI — only the
+    # producer half (on `coverage`) is. Do not read a green run as evidence the
+    # download works; it is wired so that any repo which does enable Sonar
+    # exercises both halves.
+    needs: [coverage]
     uses: ./.github/workflows/rust-sonar.yml
     with:
       working-directory: examples/hello
       # Public repo: self-hosted structurally unavailable — pin explicitly.
       runner: '["ubuntu-latest"]'
+      coverage-artifact-name: self-test-lcov
     secrets:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
