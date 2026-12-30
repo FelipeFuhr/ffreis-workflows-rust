@@ -196,15 +196,77 @@ jobs:
       working-directory: examples/hello
       # Public repo: self-hosted structurally unavailable — pin explicitly.
       runner: '["ubuntu-latest"]'
-      # Exercises the producer half of the coverage-artifact handoff. This is
-      # the ONLY thing standing between `coverage-artifact-name` and the fate
-      # of its consumer-side twin, which sat in rust-sonar.yml across several
-      # majors with no producer and therefore no test — an input nothing
-      # published, so nothing noticed. `if-no-files-found: error` on the
-      # upload means a wrong path expression fails THIS job rather than
-      # silently publishing an empty artifact, which is what makes running it
-      # here worth anything.
+      # Producer half of the coverage-artifact handoff; the
+      # `coverage-artifact-roundtrip` job below consumes what this publishes
+      # and is what makes the pair a real regression test. `if-no-files-found:
+      # error` on the upload means a wrong path expression fails THIS job
+      # rather than silently publishing an empty artifact.
       coverage-artifact-name: self-test-lcov
+
+  # Proves the CONSUMER half of the coverage-artifact handoff, which the
+  # `sonar` job below cannot: `SONAR_ENABLED` is unset on this repo, so that
+  # job is skipped and the download branch it would exercise never runs.
+  #
+  # This is the regression test the feature was missing. `coverage-artifact-name`
+  # sat in rust-sonar.yml across several majors with a download step and NO
+  # producer, and nothing noticed precisely because no test ever asserted that
+  # a published artifact comes back under the name and at the path the consumer
+  # expects. A green `coverage` job proves only that an upload happened.
+  #
+  # Deliberately replicates rust-sonar.yml's consumer rather than calling it:
+  # the SAME download-artifact pin, the same bare `name:` (no `-${{ github.sha }}`
+  # suffix), and the same `path: <working-directory>` — so if any of those three
+  # drift apart from the producer, this fails instead of a caller discovering it.
+  # It needs no Sonar server, so it cannot be flaky for reasons unrelated to the
+  # contract under test.
+  coverage-artifact-roundtrip:
+    if: ${{ !github.event.pull_request.draft }}
+    name: Coverage artifact round-trip
+    needs: [coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Download coverage artifact the way rust-sonar.yml does
+        uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4.1.8
+        with:
+          name: self-test-lcov
+          path: examples/hello
+
+      - name: Assert lcov.info arrived where the scanner looks for it
+        run: |
+          set -euo pipefail
+          target="examples/hello/lcov.info"
+
+          # Existence at this exact path is the whole contract. upload-artifact
+          # resolves a single-file `path:` to an artifact whose ROOT is that
+          # file, so downloading into `examples/hello` must land it back at
+          # examples/hello/lcov.info. A producer that uploaded the wrong path,
+          # or a consumer that downloaded to the wrong directory, both surface
+          # here as a missing file.
+          if [[ ! -f "$target" ]]; then
+            echo "::error::$target missing after download. The producer's upload path and"
+            echo "::error::this consumer's download path disagree — see rust-coverage.yml's"
+            echo "::error::'Publish coverage artifact' step and rust-sonar.yml's download step."
+            echo "What did arrive:"
+            find examples/hello -maxdepth 2 -type f -name '*.info' -o -maxdepth 2 -type d | head -20
+            exit 1
+          fi
+
+          # Non-empty is not enough: `if-no-files-found: error` already covers a
+          # wholly absent file, so the failure this guards is a file that exists
+          # but carries no coverage records — which is what a scanner silently
+          # reports as 0% rather than erroring on.
+          records=$(grep -c '^DA:' "$target" || true)
+          echo "lcov.info: $(wc -c < "$target") bytes, ${records} DA records"
+          if [[ "$records" -eq 0 ]]; then
+            echo "::error::$target contains no DA: records — the artifact round-tripped but"
+            echo "::error::carries no coverage data, which a scanner reports as 0%, not as an error."
+            exit 1
+          fi
+
+          echo "OK round-trip: produced by rust-coverage.yml, consumed at the path rust-sonar.yml uses."
 
   integration-coverage:
     if: ${{ !github.event.pull_request.draft }}
@@ -281,11 +343,11 @@ jobs:
     permissions:
       contents: read
     # Consumes the artifact rather than rebuilding coverage inside the scan.
-    # NOTE: `SONAR_ENABLED` is unset on THIS repo, so this job is skipped here
-    # and the round trip below is NOT proven by this repo's own CI — only the
-    # producer half (on `coverage`) is. Do not read a green run as evidence the
-    # download works; it is wired so that any repo which does enable Sonar
-    # exercises both halves.
+    # NOTE: `SONAR_ENABLED` is unset on THIS repo, so this job is SKIPPED here
+    # and a green run says nothing about the Sonar path specifically. The
+    # artifact contract it depends on — name, and the path the download lands
+    # at — is covered unconditionally by `coverage-artifact-roundtrip` above,
+    # which replicates this job's download step without needing a Sonar server.
     needs: [coverage]
     uses: ./.github/workflows/rust-sonar.yml
     with:
