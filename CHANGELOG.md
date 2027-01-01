@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.5.0](https://github.com/FelipeFuhr/ffreis-workflows-rust/compare/v3.4.0...v3.5.0) (2026-12-30)
+
+
+### Features
+
+* **coverage:** publish lcov.info so rust-sonar.yml can stop rebuilding it ([#141](https://github.com/FelipeFuhr/ffreis-workflows-rust/issues/141)) ([27e75fa](https://github.com/FelipeFuhr/ffreis-workflows-rust/commit/27e75fabf6581bcd507f4c8d25024bf7a022c481))
+
 ## [3.4.0](https://github.com/FelipeFuhr/ffreis-workflows-rust/compare/v3.3.3...v3.4.0) (2026-12-28)
 
 
